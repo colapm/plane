@@ -1,0 +1,59 @@
+# Single-origin dev proxy for the Niteshift preview.
+#
+# Plane is four browser-facing apps plus an API. In production apps/proxy fronts
+# them all on one origin; locally each listens on its own port and the browser is
+# expected to reach localhost directly. A Niteshift preview publishes one port to
+# a remote browser, so this file reproduces the production routing table against
+# the local dev servers: everything the browser needs is same-origin, which also
+# keeps Django's session and CSRF cookies working.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:4000 {
+	# Dev servers (Vite/react-router) reject unknown Host headers, so every
+	# upstream is addressed as if the request came from localhost.
+	request_body {
+		max_size 100MB
+	}
+
+	redir /god-mode /god-mode/ permanent
+	handle /god-mode/* {
+		reverse_proxy 127.0.0.1:3001 {
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	redir /spaces /spaces/ permanent
+	handle /spaces/* {
+		reverse_proxy 127.0.0.1:3002 {
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	handle /live/* {
+		reverse_proxy 127.0.0.1:3100 {
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	# Django. It builds absolute redirects from APP_BASE_URL / WEB_URL, which are
+	# pinned to this proxy's localhost origin; rewriting them to relative keeps
+	# the browser on whichever host it actually used (localhost or the preview).
+	@api path /api/* /auth/* /static/* /uploads/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8000 {
+			header_up Host {upstream_hostport}
+			header_down Location "^http://localhost:4000$" "/"
+			header_down Location "^http://localhost:4000/" "/"
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3000 {
+			header_up Host {upstream_hostport}
+		}
+	}
+}
