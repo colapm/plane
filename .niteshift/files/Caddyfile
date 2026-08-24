@@ -1,0 +1,29 @@
+:3000 {
+	encode zstd gzip
+
+	header {
+		-X-Frame-Options
+		Content-Security-Policy "frame-ancestors 'self' https://niteshift.dev https://*.niteshift.dev"
+	}
+
+	@backend path /api/* /auth/* /static/* /uploads/*
+	handle @backend {
+		reverse_proxy localhost:8000
+	}
+
+	handle /god-mode* {
+		reverse_proxy localhost:3102
+	}
+
+	handle /spaces* {
+		reverse_proxy localhost:3103
+	}
+
+	handle /live/* {
+		reverse_proxy localhost:3104
+	}
+
+	handle {
+		reverse_proxy localhost:3101
+	}
+}
