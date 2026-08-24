@@ -1,0 +1,66 @@
+services:
+  - name: backend
+    command: |
+      preview_id="${NITESHIFT_TASK_ID#task_}"
+      export NITESHIFT_PREVIEW_URL="https://ns-3000-${preview_id}.preview.niteshift.dev"
+      exec docker compose -f docker-compose-local.yml -f .niteshift/files/docker-compose.niteshift.yml up --remove-orphans
+    baseUrl: http://localhost:8000
+    restart: on-failure
+    stopGracePeriod: 30s
+
+  - name: web
+    command: |
+      export VITE_API_BASE_URL=""
+      export VITE_WEB_BASE_URL=""
+      export VITE_ADMIN_BASE_URL=""
+      export VITE_SPACE_BASE_URL=""
+      export VITE_LIVE_BASE_URL=""
+      exec pnpm exec react-router dev --port 3101 --host 0.0.0.0
+    cwd: apps/web
+    baseUrl: http://localhost:3101
+    restart: on-failure
+
+  - name: admin
+    command: |
+      export VITE_API_BASE_URL=""
+      export VITE_WEB_BASE_URL=""
+      export VITE_ADMIN_BASE_URL=""
+      export VITE_SPACE_BASE_URL=""
+      export VITE_LIVE_BASE_URL=""
+      exec pnpm exec react-router dev --port 3102 --host 0.0.0.0
+    cwd: apps/admin
+    baseUrl: http://localhost:3102/god-mode/
+    restart: on-failure
+
+  - name: space
+    command: |
+      export VITE_API_BASE_URL=""
+      export VITE_WEB_BASE_URL=""
+      export VITE_ADMIN_BASE_URL=""
+      export VITE_SPACE_BASE_URL=""
+      export VITE_LIVE_BASE_URL=""
+      exec pnpm exec react-router dev --port 3103 --host 0.0.0.0
+    cwd: apps/space
+    baseUrl: http://localhost:3103/spaces/
+    restart: on-failure
+
+  - name: live
+    command: |
+      preview_id="${NITESHIFT_TASK_ID#task_}"
+      preview_url="https://ns-3000-${preview_id}.preview.niteshift.dev"
+      export PORT=3104
+      export API_BASE_URL=http://localhost:8000
+      export WEB_BASE_URL="$preview_url"
+      export LIVE_BASE_URL="$preview_url"
+      exec pnpm dev
+    cwd: apps/live
+    baseUrl: http://localhost:3104
+    restart: on-failure
+
+  - name: preview
+    command: caddy run --config .niteshift/files/Caddyfile --adapter caddyfile
+    port: 3000
+    restart: on-failure
+    auth:
+      type: cookie-file
+      command: .niteshift/files/write-auth-state

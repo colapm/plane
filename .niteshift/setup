@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="${NITESHIFT_CHECKOUT_ROOT}/plane"
+cd "$repo_root"
+
+preview_id="${NITESHIFT_TASK_ID#task_}"
+export NITESHIFT_PREVIEW_URL="https://ns-3000-${preview_id}.preview.niteshift.dev"
+
+copy_env_if_missing() {
+  local source="$1"
+  local destination="$2"
+
+  if [[ ! -f "$destination" ]]; then
+    cp "$source" "$destination"
+  fi
+}
+
+copy_env_if_missing .env.example .env
+copy_env_if_missing apps/web/.env.example apps/web/.env
+copy_env_if_missing apps/admin/.env.example apps/admin/.env
+copy_env_if_missing apps/space/.env.example apps/space/.env
+copy_env_if_missing apps/live/.env.example apps/live/.env
+copy_env_if_missing apps/api/.env.example apps/api/.env
+
+if ! rg -q '^SECRET_KEY=' apps/api/.env; then
+  django_secret="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  printf '\nSECRET_KEY="%s"\n' "$django_secret" >> apps/api/.env
+fi
+
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm turbo run build --output-logs=errors-only \
+  --filter='web^...' --filter='admin^...' --filter='space^...' --filter='live^...'
+docker compose -f docker-compose-local.yml -f .niteshift/files/docker-compose.niteshift.yml build \
+  api worker beat-worker migrator
+
+ns services start backend
+curl --fail --silent --show-error --retry 300 --retry-all-errors --retry-delay 2 --retry-max-time 600 \
+  http://localhost:8000/api/instances/ >/dev/null
+
+docker compose -f docker-compose-local.yml -f .niteshift/files/docker-compose.niteshift.yml \
+  exec -T api python manage.py shell < .niteshift/files/seed.py

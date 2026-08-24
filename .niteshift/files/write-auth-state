@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="${NITESHIFT_CHECKOUT_ROOT}/plane"
+cd "$repo_root"
+
+preview_id="${NITESHIFT_TASK_ID#task_}"
+export NITESHIFT_PREVIEW_URL="https://ns-3000-${preview_id}.preview.niteshift.dev"
+
+session_key="$(
+  docker compose -f docker-compose-local.yml -f .niteshift/files/docker-compose.niteshift.yml \
+    exec -T api python manage.py shell < .niteshift/files/create-session.py \
+    | tail -n 1
+)"
+
+python3 - "$session_key" "$NITESHIFT_AUTH_STATE_FILE" <<'PY'
+import json
+import sys
+import time
+
+session_key, state_path = sys.argv[1:]
+state = {
+    "cookies": [
+        {
+            "name": "session-id",
+            "value": session_key,
+            "domain": "localhost",
+            "path": "/",
+            "expires": int(time.time()) + 604800,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Lax",
+        }
+    ],
+    "origins": [],
+}
+
+with open(state_path, "w", encoding="utf-8") as state_file:
+    json.dump(state, state_file)
+PY

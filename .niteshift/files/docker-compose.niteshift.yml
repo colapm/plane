@@ -1,0 +1,18 @@
+x-niteshift-api-environment: &niteshift-api-environment
+  APP_BASE_URL: ${NITESHIFT_PREVIEW_URL}
+  WEB_URL: ${NITESHIFT_PREVIEW_URL}
+  ADMIN_BASE_URL: ${NITESHIFT_PREVIEW_URL}
+  SPACE_BASE_URL: ${NITESHIFT_PREVIEW_URL}
+  LIVE_BASE_URL: ${NITESHIFT_PREVIEW_URL}
+  CORS_ALLOWED_ORIGINS: ${NITESHIFT_PREVIEW_URL},http://localhost:3000
+  AWS_S3_ENDPOINT_URL: http://plane-minio:9000
+
+services:
+  api:
+    environment: *niteshift-api-environment
+  worker:
+    environment: *niteshift-api-environment
+  beat-worker:
+    environment: *niteshift-api-environment
+  migrator:
+    environment: *niteshift-api-environment
