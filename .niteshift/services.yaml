@@ -1,0 +1,47 @@
+# Long-running processes for Plane in a Niteshift sandbox.
+#
+# Only `proxy` publishes a port: Caddy fronts the four dev servers, the Django
+# API and MinIO on a single origin (see .niteshift/files/Caddyfile), which is
+# what lets every VITE_*_BASE_URL stay relative and keeps cookies same-origin.
+services:
+  # Stateful infrastructure from the repository's own local Compose stack.
+  # Started here (and by .niteshift/setup via `ns services start infra`) so a
+  # single Compose project owns the containers.
+  - name: infra
+    command: |
+      exec docker compose \
+        -f docker-compose-local.yml \
+        -f .niteshift/files/docker-compose.override.yml \
+        up --no-build plane-db plane-redis plane-mq plane-minio
+    stopGracePeriod: 60s
+
+  # Django development server, with autoreload.
+  - name: api
+    cwd: apps/api
+    command: |
+      set -a
+      . ./.env
+      set +a
+      exec .venv/bin/python manage.py runserver 0.0.0.0:8000 --settings=plane.settings.local
+
+  # Celery worker: notifications, webhooks, exports, e-mail.
+  - name: worker
+    cwd: apps/api
+    command: |
+      set -a
+      . ./.env
+      set +a
+      exec .venv/bin/celery -A plane worker -l info
+
+  # `turbo run dev` for the whole workspace: web (3000), admin (3001),
+  # space (3002), live (3100) and the watch builds of the shared packages.
+  - name: frontend
+    command: exec pnpm dev
+
+  # The single browser-facing origin.
+  - name: proxy
+    port: 4000
+    command: exec caddy run --config .niteshift/files/Caddyfile --adapter caddyfile
+    auth:
+      type: cookie-file
+      command: .niteshift/files/preview-login.sh

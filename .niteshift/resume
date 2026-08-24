@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Recover Plane's backend state after a resume.
+#
+# A resumed sandbox can come back with the Compose stack (and therefore the
+# Postgres, MinIO and RabbitMQ volumes) rebuilt from scratch, which would leave
+# the API without its schema, its registered instance or the seeded development
+# user. Reapplying the bootstrap is idempotent and cheap when nothing was lost.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$REPO_ROOT/.niteshift/files/bootstrap-backend.sh"

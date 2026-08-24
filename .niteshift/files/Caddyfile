@@ -1,0 +1,57 @@
+# Niteshift development proxy for Plane.
+#
+# Mirrors apps/proxy/Caddyfile.ce, but points at the native dev servers started
+# by .niteshift/services.yaml instead of the Compose service names, so the whole
+# stack is reachable through a single origin. Every browser-visible URL
+# (VITE_*_BASE_URL, APP_BASE_URL, ...) is therefore left empty/relative and the
+# API, MinIO uploads and the collaboration server share the preview origin.
+{
+	# 2019 (Caddy's default admin endpoint) is reserved by the sandbox.
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		client_ip_headers X-Forwarded-For X-Real-IP
+		trusted_proxies static 0.0.0.0/0
+	}
+}
+
+:{$PORT:4000} {
+	request_body {
+		max_size {$FILE_SIZE_LIMIT:5242880}
+	}
+
+	# Allow the Niteshift preview panel to embed the app in its iframe.
+	header {
+		-X-Frame-Options
+		Content-Security-Policy "frame-ancestors 'self' https://niteshift.dev https://*.niteshift.dev"
+	}
+
+	# Django: REST API, session auth endpoints and static files.
+	reverse_proxy /api/* 127.0.0.1:8000
+	reverse_proxy /auth/* 127.0.0.1:8000
+	reverse_proxy /static/* 127.0.0.1:8000
+
+	# MinIO: user uploads are served from the request origin (USE_MINIO=1).
+	reverse_proxy /{$AWS_S3_BUCKET_NAME:uploads} 127.0.0.1:9000
+	reverse_proxy /{$AWS_S3_BUCKET_NAME:uploads}/* 127.0.0.1:9000
+
+	# Collaboration server (hocuspocus); mounts itself under /live.
+	reverse_proxy /live/* 127.0.0.1:3100
+
+	# Vite dev servers reject unknown Host headers (server.allowedHosts), so the
+	# preview host is rewritten to the upstream for the three React Router apps.
+	redir /god-mode /god-mode/ permanent
+	reverse_proxy /god-mode/* 127.0.0.1:3001 {
+		header_up Host {upstream_hostport}
+	}
+
+	redir /spaces /spaces/ permanent
+	reverse_proxy /spaces/* 127.0.0.1:3002 {
+		header_up Host {upstream_hostport}
+	}
+
+	reverse_proxy /* 127.0.0.1:3000 {
+		header_up Host {upstream_hostport}
+	}
+}

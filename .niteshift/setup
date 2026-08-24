@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Prepare a fresh Niteshift sandbox for Plane.
+#
+# Mirrors the repository's own ./setup.sh (env files + pnpm install) and the
+# backend half of docker-compose-local.yml, but runs the API, the Celery worker
+# and the four frontends natively on the host so they hot-reload; only the
+# stateful infrastructure (Postgres, Valkey, RabbitMQ, MinIO) stays in Compose.
+#
+# Long-running processes live in .niteshift/services.yaml. Everything here is
+# finite and idempotent.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+API_DIR="$REPO_ROOT/apps/api"
+
+log() { printf '\n==> %s\n' "$*"; }
+
+# The whole stack is served through the Caddy proxy on port 4000 (the only port
+# .niteshift/services.yaml publishes), so every browser-visible URL points at
+# that one origin. NITESHIFT_PORT_4000_URL only exists once services.yaml has
+# been committed, hence the deterministic fallbacks.
+PREVIEW_ORIGIN="${NITESHIFT_PORT_4000_URL:-}"
+if [ -z "$PREVIEW_ORIGIN" ] && [ -n "${NITESHIFT_TASK_ID:-}" ]; then
+  PREVIEW_ORIGIN="https://ns-4000-${NITESHIFT_TASK_ID#task_}.preview.niteshift.dev"
+fi
+PREVIEW_ORIGIN="${PREVIEW_ORIGIN:-http://localhost:4000}"
+
+log "Installing system packages"
+# psycopg-c compiles against libpq, and Caddy fronts the whole stack.
+missing=()
+command -v pg_config >/dev/null 2>&1 || missing+=(libpq-dev)
+command -v caddy >/dev/null 2>&1 || missing+=(caddy)
+if [ ${#missing[@]} -gt 0 ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" ||
+    { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"; }
+fi
+
+log "Writing environment files"
+# ./setup.sh copies every .env.example and appends a fresh Django SECRET_KEY on
+# each run. Do the same, but keep it idempotent (an existing SECRET_KEY is
+# preserved so sessions survive a setup rerun) and rewrite the handful of keys
+# that have to differ in the sandbox.
+PREVIEW_ORIGIN="$PREVIEW_ORIGIN" python3 - <<'PYTHON_EOF'
+import os
+import re
+import secrets
+import shutil
+import string
+from pathlib import Path
+
+preview_origin = os.environ["PREVIEW_ORIGIN"]
+# MinIO signs upload URLs against the scheme of the incoming request, so it has
+# to be told when TLS is terminated in front of the proxy.
+minio_ssl = "1" if preview_origin.startswith("https://") else "0"
+
+app_env = {
+    # Everything is same-origin behind the proxy, so the base URLs stay empty
+    # and @plane/constants falls back to relative paths.
+    "VITE_API_BASE_URL": "",
+    "VITE_WEB_BASE_URL": "",
+    "VITE_ADMIN_BASE_URL": "",
+    "VITE_SPACE_BASE_URL": "",
+    "VITE_LIVE_BASE_URL": "",
+}
+
+overrides = {
+    ".env": {},
+    "apps/web/.env": app_env,
+    "apps/admin/.env": app_env,
+    "apps/space/.env": app_env,
+    "apps/live/.env": {},
+    "apps/api/.env": {
+        "DEBUG": "1",
+        # The API runs on the host; Compose publishes the containers locally.
+        "POSTGRES_HOST": "localhost",
+        "REDIS_HOST": "localhost",
+        "RABBITMQ_HOST": "localhost",
+        "AWS_S3_ENDPOINT_URL": "http://localhost:9000",
+        # Serve uploads from the request origin, through the proxy's /uploads route.
+        "USE_MINIO": "1",
+        "MINIO_ENDPOINT_SSL": minio_ssl,
+        # Redirect targets and CSRF/CORS trust for the single preview origin.
+        "WEB_URL": preview_origin,
+        "APP_BASE_URL": preview_origin,
+        "ADMIN_BASE_URL": preview_origin,
+        "SPACE_BASE_URL": preview_origin,
+        "LIVE_BASE_URL": preview_origin,
+        "CORS_ALLOWED_ORIGINS": f"{preview_origin},http://localhost:4000",
+    },
+}
+
+
+def upsert(text: str, key: str, value: str) -> str:
+    line = f'{key}="{value}"'
+    pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
+    if pattern.search(text):
+        return pattern.sub(lambda _: line, text, count=1)
+    return text.rstrip("\n") + f"\n{line}\n"
+
+
+for rel, values in overrides.items():
+    path = Path(rel)
+    if not path.exists():
+        shutil.copyfile(path.with_name(".env.example"), path)
+        print(f"created {rel}")
+    text = path.read_text()
+    for key, value in values.items():
+        text = upsert(text, key, value)
+    path.write_text(text)
+
+api_env = Path("apps/api/.env")
+text = api_env.read_text()
+match = re.search(r'(?m)^SECRET_KEY="?([^"\n]*)"?$', text)
+if not match or not match.group(1):
+    alphabet = string.ascii_lowercase + string.digits
+    api_env.write_text(
+        upsert(text, "SECRET_KEY", "".join(secrets.choice(alphabet) for _ in range(50)))
+    )
+    print("generated a Django SECRET_KEY")
+PYTHON_EOF
+
+log "Installing Node dependencies"
+corepack enable pnpm
+pnpm install --frozen-lockfile
+
+log "Installing Python dependencies"
+# requirements/test.txt is included so the pytest suite can run on the host as
+# well as through docker-compose-test.yml.
+uv venv --allow-existing --python 3.12 "$API_DIR/.venv"
+VIRTUAL_ENV="$API_DIR/.venv" uv pip install \
+  -r "$API_DIR/requirements/local.txt" \
+  -r "$API_DIR/requirements/test.txt"
+
+"$REPO_ROOT/.niteshift/files/bootstrap-backend.sh"
+
+log "Setup complete — the stack is served on $PREVIEW_ORIGIN"
