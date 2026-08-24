@@ -1,0 +1,12 @@
+# Niteshift-only override for docker-compose-local.yml.
+#
+# The Niteshift sandbox runs the API, workers and frontends natively on the host
+# (see .niteshift/services.yaml) and only uses Compose for the infrastructure
+# containers, so every dependency has to be reachable on a host port.
+# docker-compose-local.yml already publishes Postgres, Valkey and MinIO;
+# RabbitMQ is only reachable on the Compose network there.
+services:
+  plane-mq:
+    ports:
+      - "5672:5672"
+      - "15672:15672"
